@@ -1,0 +1,64 @@
+name: Build APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      # 素材以 base64 文本入库（二进制不方便走 API 提交），构建前还原成真正的二进制文件
+      - name: Decode assets
+        run: |
+          set -e
+          mkdir -p app/src/main/assets app/src/main/res/drawable
+          tr -d '\r\n' < design/background.webp.b64 | base64 -d > app/src/main/assets/background.webp
+          tr -d '\r\n' < design/foreground.webp.b64 | base64 -d > app/src/main/assets/foreground.webp
+          tr -d '\r\n' < design/ic_launcher.png.b64 | base64 -d > app/src/main/res/drawable/ic_launcher.png
+          ls -l app/src/main/assets app/src/main/res/drawable
+
+      # 校验还原结果与源文件一致（防止 base64 文本被 CRLF 等破坏）
+      - name: Verify assets
+        run: |
+          set -e
+          file app/src/main/assets/background.webp app/src/main/assets/foreground.webp app/src/main/res/drawable/ic_launcher.png
+          echo "1faf22ce51a76be9a000550f88d20b4a95bfd5932b3fcdc587e6ee6a84ab392d  app/src/main/assets/background.webp" | sha256sum -c -
+          echo "26a55eb41150da5a3e21dc05cde3bf74f0ede5d589ae0e374058d3ca3e703df2  app/src/main/assets/foreground.webp" | sha256sum -c -
+          echo "a133c30456dccec5d64f8dbbb42e3c7e3bb14d8c381b0a09adbf59d7e69f9fd4  app/src/main/res/drawable/ic_launcher.png" | sha256sum -c -
+
+      - name: Build debug APK
+        run: gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Collect APK
+        run: |
+          set -e
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/gyro-parallax-wallpaper-debug.apk
+          ls -lh dist
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gyro-parallax-wallpaper-apk
+          path: dist/gyro-parallax-wallpaper-debug.apk
+          if-no-files-found: error

@@ -1,0 +1,15 @@
+# 忽略构建产物
+.gradle/
+build/
+app/build/
+dist/
+captures/
+*.iml
+.idea/
+local.properties
+.DS_Store
+
+# 由 design/*.b64 在 CI / 本地构建前还原出来的二进制素材
+app/src/main/assets/*.webp
+app/src/main/res/drawable/ic_launcher.png
+design/ic_launcher.png

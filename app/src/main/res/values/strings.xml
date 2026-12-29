@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">陀螺仪视差壁纸</string>
+    <string name="wallpaper_label">陀螺仪视差壁纸</string>
+    <string name="wallpaper_description">倾斜手机时，金元宝与金币前景层相对背景产生反向视差，呈现悬浮的 3D 空间感。</string>
+    <string name="manual_hint">未找到动态壁纸选择器，请到 设置 → 桌面和个性化 → 壁纸 → 动态壁纸 中手动选择「陀螺仪视差壁纸」</string>
+</resources>
