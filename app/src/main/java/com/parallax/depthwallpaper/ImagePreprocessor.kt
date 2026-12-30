@@ -70,14 +70,43 @@ object ImagePreprocessor {
         })
     }
 
-    fun saveDepth(context: Context, depth: ByteArray) {
-        FileOutputStream(depthFile(context)).use { it.write(depth) }
+    /** 深度图数据及其真实宽高（不再假设正方形，避免与彩色图比例错位）。 */
+    data class DepthData(val data: ByteArray, val width: Int, val height: Int)
+
+    /** 落盘格式：8 字节头（int width, int height，小端）+ 单通道深度字节。 */
+    fun saveDepth(context: Context, depth: ByteArray, width: Int, height: Int) {
+        FileOutputStream(depthFile(context)).use { out ->
+            out.write(intLe(width))
+            out.write(intLe(height))
+            out.write(depth)
+        }
     }
 
-    fun loadDepth(context: Context): ByteArray? {
+    fun loadDepth(context: Context): DepthData? {
         val file = depthFile(context)
-        return if (file.isFile && file.length() > 0) file.readBytes() else null
+        if (!file.isFile || file.length() < 8) return null
+        val all = file.readBytes()
+        val w = fromIntLe(all, 0)
+        val h = fromIntLe(all, 4)
+        if (w > 0 && h > 0 && all.size == 8 + w * h) {
+            return DepthData(all.copyOfRange(8, all.size), w, h)
+        }
+        // 兼容旧版无文件头、518×518 正方形的深度图
+        val side = kotlin.math.sqrt(all.size.toDouble()).toInt()
+        if (side > 0 && side * side == all.size) {
+            return DepthData(all, side, side)
+        }
+        return null
     }
+
+    private fun intLe(v: Int): ByteArray =
+        byteArrayOf(v.toByte(), (v ushr 8).toByte(), (v ushr 16).toByte(), (v ushr 24).toByte())
+
+    private fun fromIntLe(b: ByteArray, off: Int): Int =
+        (b[off].toInt() and 0xFF) or
+            ((b[off + 1].toInt() and 0xFF) shl 8) or
+            ((b[off + 2].toInt() and 0xFF) shl 16) or
+            ((b[off + 3].toInt() and 0xFF) shl 24)
 
     private fun computeSampleSize(srcMin: Int, srcMax: Int, maxSide: Int): Int {
         var sample = 1

@@ -7,7 +7,6 @@ import android.service.wallpaper.WallpaperService
 import android.util.Log
 import android.view.MotionEvent
 import android.view.SurfaceHolder
-import kotlin.math.sqrt
 
 /**
  * 标准 Android 动态壁纸服务。
@@ -152,10 +151,9 @@ class DepthWallpaperService : WallpaperService() {
 
         private fun loadContentInto(renderer: ParallaxEglRenderer) {
             val bmp: Bitmap = ImagePreprocessor.loadSource(this@DepthWallpaperService) ?: return
-            val depthBytes = ImagePreprocessor.loadDepth(this@DepthWallpaperService)
-                ?: ByteArray(64 * 64) { 128.toByte() }
-            val side = sqrt(depthBytes.size.toDouble()).toInt().coerceAtLeast(1)
-            renderer.setImage(bmp, depthBytes, side, side)
+            val depth = ImagePreprocessor.loadDepth(this@DepthWallpaperService)
+                ?: ImagePreprocessor.DepthData(ByteArray(64 * 64) { 128.toByte() }, 64, 64)
+            renderer.setImage(bmp, depth.data, depth.width, depth.height)
         }
 
         private fun startLoop() {

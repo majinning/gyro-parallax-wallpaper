@@ -160,7 +160,7 @@ class ParallaxScene {
     }
 
     companion object {
-        private const val OVERSCAN = 1.12f   // 预留 12% 边缘，配合 shader 中的 clamp 防溢出
+        private const val OVERSCAN = 1.08f   // 预留 8% 边缘，配合 shader 中的 clamp 防溢出，也减少插值模糊
 
         private val VERTEX_SHADER = """
             attribute vec2 aPos;
@@ -190,7 +190,7 @@ class ParallaxScene {
                 if (uInvert > 0.5) d = 1.0 - d;
                 // 3) 近处位移大、远处位移小，方向与倾斜相反
                 float near = clamp(d, 0.0, 1.0);
-                vec2 shift = -uTilt * uStrength * 0.048 * (near - 0.35);
+                vec2 shift = -uTilt * uStrength * 0.032 * (near - 0.35);
                 vec2 sampleUv = clamp(uv + shift, vec2(0.002), vec2(0.998));
                 gl_FragColor = texture2D(uImage, sampleUv);
             }

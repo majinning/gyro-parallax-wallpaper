@@ -117,8 +117,7 @@ class MainActivity : ComponentActivity() {
         val bitmap = ImagePreprocessor.loadSource(this)
         val depth = ImagePreprocessor.loadDepth(this)
         if (bitmap != null && depth != null) {
-            val side = kotlin.math.sqrt(depth.size.toDouble()).toInt().coerceAtLeast(1)
-            preview.setImage(bitmap, depth, side, side)
+            preview.setImage(bitmap, depth.data, depth.width, depth.height)
             tvStatus.text = getString(R.string.status_ready)
         }
     }
@@ -135,7 +134,9 @@ class MainActivity : ComponentActivity() {
                     val t0 = System.currentTimeMillis()
                     val depth = estimator.estimate(bmp)
                     val elapsed = System.currentTimeMillis() - t0
-                    ImagePreprocessor.saveDepth(this@MainActivity, depth.data)
+                    ImagePreprocessor.saveDepth(
+                        this@MainActivity, depth.data, depth.width, depth.height
+                    )
                     WallpaperPrefs.setImagePath(
                         this@MainActivity, ImagePreprocessor.sourceFile(this@MainActivity).absolutePath
                     )
