@@ -8,6 +8,7 @@ import android.hardware.SensorManager
 import android.util.Log
 import kotlin.math.acos
 import kotlin.math.abs
+import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
@@ -20,10 +21,12 @@ import kotlin.math.sqrt
  * 基于 ROTATION_VECTOR 四元数的倾斜检测（零分配、按时间常数自适应平滑）：
  * - 所有中间缓冲区复用，传感器回调路径不创建临时对象，避免 GC 造成转动卡顿；
  * - SLERP 平滑系数按事件真实间隔 dt 计算（alpha = 1 - exp(-dt / TAU)），
- *   采样率波动或降频时手感一致，TAU = 45ms 兼顾顺滑与跟手；
- * - 首次读数自动校准为零点，重置按钮可重新校准；
- * - 幅度限制在 ±MAX_TILT_DEG，输出归一化到 [-1, 1]，与 GLSL 位移系数配合防溢出；
- * - 输出变化小于阈值时不回调，避免静止时触发无谓渲染。
+ *   采样率波动或降频时手感一致；
+ * - 直接由平滑四元数手算重力方向（世界 Z 轴在设备坐标系的投影），
+ *   避免四元数分量顺序错位，并用 asin 提取倾角，±90° 内单调、无 wrap 跳变；
+ * - 软饱和（u / sqrt(1+u²)）替代硬 clamp：接近极限时平滑趋近 ±1 而永不完全冻结，
+ *   转到尽头不再「撞墙停帧」，回程也无脱饱和顿挫；
+ * - 输出变化小于阈值时不回调，静止时零渲染。
  */
 class TiltSensor(context: Context, private val listener: Listener) : SensorEventListener {
 
@@ -39,7 +42,6 @@ class TiltSensor(context: Context, private val listener: Listener) : SensorEvent
     private val q = FloatArray(4)
     private val slerpOut = FloatArray(4)
     private val smoothQuat = FloatArray(4)
-    private val rotationMatrix = FloatArray(9)
     private var hasQuat = false
     private var lastEventNs = 0L
     private var lastX = Float.NaN
@@ -120,10 +122,18 @@ class TiltSensor(context: Context, private val listener: Listener) : SensorEvent
             System.arraycopy(slerpOut, 0, smoothQuat, 0, 4)
         }
 
-        // 由平滑四元数构造旋转矩阵，第三行即世界 Z 轴在设备坐标系中的投影
-        SensorManager.getRotationMatrixFromVector(rotationMatrix, smoothQuat)
-        val roll = atan2(rotationMatrix[6], rotationMatrix[8])
-        val pitch = atan2(-rotationMatrix[7], rotationMatrix[8])
+        // 由平滑四元数 [w,x,y,z] 直接手算旋转矩阵第三行：
+        // g = 世界 Z 轴在设备坐标系中的投影
+        // R20 = 2(xz - wy)，R21 = 2(yz + wx)，R22 = 1 - 2(x² + y²)
+        val w = smoothQuat[0]
+        val x = smoothQuat[1]
+        val y = smoothQuat[2]
+        val z = smoothQuat[3]
+        val gx = 2f * (x * z - w * y)
+        val gy = 2f * (y * z + w * x)
+        // asin 在 ±90° 内严格单调，超过 90° 平滑回折而非 wrap 跳变
+        val roll = asin(clamp(gx, -0.9999f, 0.9999f))
+        val pitch = asin(clamp(-gy, -0.9999f, 0.9999f))
 
         if (zeroRoll.isNaN()) {
             zeroRoll = roll
@@ -132,8 +142,10 @@ class TiltSensor(context: Context, private val listener: Listener) : SensorEvent
         val dRoll = wrapAngle(roll - zeroRoll)
         val dPitch = wrapAngle(pitch - zeroPitch)
         val maxRad = Math.toRadians(MAX_TILT_DEG.toDouble()).toFloat()
-        val nx = clamp(dRoll / maxRad, -1f, 1f)
-        val ny = clamp(dPitch / maxRad, -1f, 1f)
+        // 软饱和：增益让常用角度内保持线性响应，极限处 tanh 式平滑收敛到 ±1，
+        // 导数连续且永不为 0，转到尽头仍持续跟随、不冻结
+        val nx = softSat(dRoll / maxRad * SATURATION_GAIN)
+        val ny = softSat(dPitch / maxRad * SATURATION_GAIN)
 
         // 静止时抑制微小抖动，避免无意义重绘
         if (!lastX.isNaN() && abs(nx - lastX) < OUTPUT_EPS && abs(ny - lastY) < OUTPUT_EPS) return
@@ -146,12 +158,17 @@ class TiltSensor(context: Context, private val listener: Listener) : SensorEvent
 
     companion object {
         private const val TAG = "TiltSensor"
-        /** 平滑时间常数（秒）：越小越跟手，越大越稳；45ms 兼顾顺滑与响应。 */
-        private const val TAU_SEC = 0.045f
-        private const val MAX_TILT_DEG = 22f
-        private const val OUTPUT_EPS = 0.0012f
+        /** 平滑时间常数（秒）：越小越跟手，越大越稳。 */
+        private const val TAU_SEC = 0.048f
+        /** 软饱和参考角：到该角度时输出约 0.78，继续倾斜平滑趋于 ±1。 */
+        private const val MAX_TILT_DEG = 26f
+        private const val SATURATION_GAIN = 1.35f
+        private const val OUTPUT_EPS = 0.0005f
 
         private fun clamp(v: Float, lo: Float, hi: Float): Float = max(lo, min(hi, v))
+
+        /** 软饱和到 (-1, 1)：u/√(1+u²) 单调、导数连续、渐近 ±1 而永不到达。 */
+        private fun softSat(u: Float): Float = u / sqrt(1f + u * u)
 
         private fun wrapAngle(a: Float): Float {
             var r = a

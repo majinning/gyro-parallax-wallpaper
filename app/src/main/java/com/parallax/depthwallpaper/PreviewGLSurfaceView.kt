@@ -37,7 +37,7 @@ class PreviewGLSurfaceView @JvmOverloads constructor(
     }
 
     fun setTilt(x: Float, y: Float) {
-        if (hasTilt && abs(x - pendingTiltX) < 0.0012f && abs(y - pendingTiltY) < 0.0012f) return
+        if (hasTilt && abs(x - pendingTiltX) < 0.0005f && abs(y - pendingTiltY) < 0.0005f) return
         hasTilt = true
         pendingTiltX = x
         pendingTiltY = y

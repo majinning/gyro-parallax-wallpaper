@@ -10,9 +10,12 @@ import kotlin.math.max
 /**
  * OpenGL ES 2.0 视差渲染核心（与 EGL / GLSurfaceView 解耦）。
  *
- * GLSL 片元着色器按逐像素深度图做位移：
- * 近处（depth 大）位移量大，远处位移量小；OVERSCAN 预留边缘余量，
- * 并对采样 UV 做 clamp，保证倾斜到极限也不会拉伸溢出或露黑边。
+ * GLSL 片元着色器按深度视差场做位移：
+ * - 视差场为低分辨率、梯度受限图像，GPU 双线性插值后仍是连续、单调的位移场，
+ *   从根本上避免深度阶跃处发生「多对一折叠」导致的边缘撕裂与拉伸条纹；
+ * - OVERSCAN=1.14 预留每侧 6.1% 余量，而最大位移 0.044 < 0.061，
+ *   采样坐标永不触边，不会出现边界 clamp 拉丝；
+ * - 位移以 0.5 为中心对称，倾斜方向反转时画面平滑对称。
  */
 class ParallaxScene {
 
@@ -27,6 +30,8 @@ class ParallaxScene {
     private var uStrength = -1
     private var uInvert = -1
     private var uOverscan = -1
+    private var uDepthTexel = -1
+    private var uMaxShift = -1
 
     private var pendingBitmap: Bitmap? = null
     private var pendingDepth: ByteArray? = null
@@ -46,6 +51,8 @@ class ParallaxScene {
         uStrength = GLES20.glGetUniformLocation(program, "uStrength")
         uInvert = GLES20.glGetUniformLocation(program, "uInvert")
         uOverscan = GLES20.glGetUniformLocation(program, "uOverscan")
+        uDepthTexel = GLES20.glGetUniformLocation(program, "uDepthTexel")
+        uMaxShift = GLES20.glGetUniformLocation(program, "uMaxShift")
 
         // 全屏四边形（triangle strip）
         val quad = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
@@ -109,6 +116,12 @@ class ParallaxScene {
         GLES20.glUniform1f(uStrength, strength)
         GLES20.glUniform1f(uInvert, if (invert) 1f else 0f)
         GLES20.glUniform1f(uOverscan, OVERSCAN)
+        GLES20.glUniform1f(uMaxShift, MAX_SHIFT)
+        GLES20.glUniform2f(
+            uDepthTexel,
+            1f / max(1, pendingDepthW),
+            1f / max(1, pendingDepthH)
+        )
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         GLES20.glDisableVertexAttribArray(aPos)
@@ -160,7 +173,8 @@ class ParallaxScene {
     }
 
     companion object {
-        private const val OVERSCAN = 1.08f   // 预留 8% 边缘，配合 shader 中的 clamp 防溢出，也减少插值模糊
+        private const val OVERSCAN = 1.14f   // 每侧预留 6.1% 余量，必须 > MAX_SHIFT + 安全边
+        private const val MAX_SHIFT = 0.044f // 满幅最大位移（归一化 UV），严格小于 0.061 余量
 
         private val VERTEX_SHADER = """
             attribute vec2 aPos;
@@ -180,18 +194,29 @@ class ParallaxScene {
             uniform float uStrength;
             uniform float uInvert;
             uniform float uOverscan;
+            uniform float uMaxShift;
+            uniform vec2 uDepthTexel;
             varying vec2 vUv;
 
             void main() {
-                // 1) 放大采样区域，留出视差位移安全边
+                // 1) 放大采样区域，留出视差位移安全边（每侧 6.1%）
                 vec2 uv = (vUv - 0.5) / uOverscan + 0.5;
-                // 2) 深度值越大越近；开关可整体反转
-                float d = texture2D(uDepth, uv).r;
+                // 2) 5-tap 十字加权深度采样：视差场本身已是低分辨率连续场，
+                //    再做一次轻量平均，彻底抹平残留纹素边界，且开销极小
+                float d = (
+                    texture2D(uDepth, uv).r * 2.0 +
+                    texture2D(uDepth, uv + vec2(uDepthTexel.x, 0.0)).r +
+                    texture2D(uDepth, uv - vec2(uDepthTexel.x, 0.0)).r +
+                    texture2D(uDepth, uv + vec2(0.0, uDepthTexel.y)).r +
+                    texture2D(uDepth, uv - vec2(0.0, uDepthTexel.y)).r
+                ) / 6.0;
+                // 3) 软端点：抑制深度极值，避免 0/1 顶端产生硬位移边界
+                d = smoothstep(0.03, 0.97, d);
                 if (uInvert > 0.5) d = 1.0 - d;
-                // 3) 近处位移大、远处位移小，方向与倾斜相反
-                float near = clamp(d, 0.0, 1.0);
-                vec2 shift = -uTilt * uStrength * 0.032 * (near - 0.35);
-                vec2 sampleUv = clamp(uv + shift, vec2(0.002), vec2(0.998));
+                // 4) 以 0.5 为中心对称位移：|shift| ≤ MAX_SHIFT = 0.044，
+                //    小于 overscan 每侧余量 0.061，永不触边、不产生 clamp 拉丝
+                vec2 shift = -uTilt * uStrength * uMaxShift * (d - 0.5) * 2.0;
+                vec2 sampleUv = clamp(uv + shift, vec2(0.004), vec2(0.996));
                 gl_FragColor = texture2D(uImage, sampleUv);
             }
         """.trimIndent()

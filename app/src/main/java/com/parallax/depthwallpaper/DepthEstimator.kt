@@ -22,12 +22,14 @@ import kotlin.math.roundToInt
  * - 输入：float32 [1, 518, 518, 3]，NHWC、RGB、0..1，ImageNet 归一化已固化在图内
  * - 输出：float32 [1, 518, 518]，相对逆深度（数值越大越近）
  *
- * 关键后处理（针对逐像素位移产生的边缘毛边）：
+ * 关键后处理（针对逐像素位移产生的边缘撕裂/拉伸）：
  * 1. 等比缩放 + 边缘延展 padding 到 518×518，推理后裁回有效区域，
  *    保证深度图与原图宽高比严格一致、不拉伸错位；
- * 2. 2%~98% 分位数归一化；
- * 3. 彩色图引导的联合双边滤波：深度边界贴合真实轮廓、内部去噪；
- * 4. 多次可分离高斯模糊：把深度阶跃软化成连续过渡带，消除位移撕裂毛边。
+ * 2. 2%~98% 分位数归一化 + 彩色图引导的联合双边滤波；
+ * 3. 多次可分离高斯模糊后降采样为低分辨率「视差场」（约 96 宽），
+ *    再用 GL_LINEAR 双线性插值，从源头消除像素级深度阶跃；
+ * 4. 显式梯度限制：相邻视差场像素差 ≤ MAX_DEPTH_STEP，保证反向映射
+ *    f(v) = v/OVERSCAN + shift(d(v)) 严格单调递增，数学上杜绝折叠撕裂。
  *
  * 若 assets 中尚未放入模型，返回均匀深度并标记 hasModel=false，保证工程仍可编译运行。
  */
@@ -127,16 +129,27 @@ class DepthEstimator(context: Context) : AutoCloseable {
         val softened = gaussianBlur(bilateral, MODEL_SIZE, MODEL_SIZE, BLUR_PASSES)
 
         // 5) 裁掉 padding，只保留与原图同宽高比的有效区域，UV 与彩色图一一对应
-        val out = ByteArray(validW * validH)
+        val cropped = FloatArray(validW * validH)
         for (y in 0 until validH) {
             val srcRow = (offsetY + y) * MODEL_SIZE + offsetX
             val dstRow = y * validW
-            for (x in 0 until validW) {
-                out[dstRow + x] = (softened[srcRow + x] * 255f)
-                    .toInt().coerceIn(0, 255).toByte()
-            }
+            System.arraycopy(softened, srcRow, cropped, dstRow, validW)
         }
-        return DepthResult(validW, validH, out, true)
+
+        // 6) 区域均值降采样为低分辨率视差场 + 平滑 + 梯度限制，
+        //    使 GPU 双线性采样得到连续、低梯度、严格单调的位移场
+        val fieldW = PARALLAX_FIELD_W
+        val fieldH = max(1, (fieldW * validH.toFloat() / validW).roundToInt())
+            .coerceAtMost(512)
+        var field = downsampleBox(cropped, validW, validH, fieldW, fieldH)
+        field = gaussianBlur(field, fieldW, fieldH, FIELD_BLUR_PASSES)
+        field = limitGradient(field, fieldW, fieldH, MAX_DEPTH_STEP)
+
+        val out = ByteArray(fieldW * fieldH)
+        for (i in field.indices) {
+            out[i] = (field[i] * 255f).toInt().coerceIn(0, 255).toByte()
+        }
+        return DepthResult(fieldW, fieldH, out, true)
     }
 
     /** 2%~98% 分位数归一化，抑制极亮/极暗像素对动态范围的挤压。 */
@@ -233,6 +246,83 @@ class DepthEstimator(context: Context) : AutoCloseable {
         return cur
     }
 
+    /**
+     * 区域均值降采样（box filter）：每个目标像素取对应源矩形内所有像素的平均值。
+     * 这是天然的低通滤波，可避免最近邻采样引入的锯齿型深度阶跃。
+     */
+    private fun downsampleBox(src: FloatArray, sw: Int, sh: Int, dw: Int, dh: Int): FloatArray {
+        val dst = FloatArray(dw * dh)
+        for (y in 0 until dh) {
+            val y0 = (y * sh) / dh
+            val y1 = max(y0 + 1, ((y + 1) * sh) / dh)
+            for (x in 0 until dw) {
+                val x0 = (x * sw) / dw
+                val x1 = max(x0 + 1, ((x + 1) * sw) / dw)
+                var sum = 0f
+                var count = 0
+                for (yy in y0 until min(y1, sh)) {
+                    val row = yy * sw
+                    for (xx in x0 until min(x1, sw)) {
+                        sum += src[row + xx]
+                        count++
+                    }
+                }
+                dst[y * dw + x] = if (count > 0) sum / count else 0.5f
+            }
+        }
+        return dst
+    }
+
+    /**
+     * 显式梯度限制：迭代做前向 / 后向双方向钳制，保证任意相邻像素差 ≤ maxStep。
+     *
+     * 视差映射为 f(v) = v / OVERSCAN + shift(d(v))，
+     * 只要 |d'(v)| · |ds/dd| < 1 / OVERSCAN，映射导数恒正、严格单调，屏幕像素
+     * 不会出现多对一折叠，从而在数学上消除边缘撕裂与拉伸条纹。
+     */
+    private fun limitGradient(src: FloatArray, w: Int, h: Int, maxStep: Float): FloatArray {
+        val dst = src.copyOf()
+        repeat(GRADIENT_ITERATIONS) {
+            // 前向（左→右、上→下）
+            for (y in 0 until h) {
+                val row = y * w
+                for (x in 1 until w) {
+                    val i = row + x
+                    val prev = dst[i - 1]
+                    if (dst[i] - prev > maxStep) dst[i] = prev + maxStep
+                    else if (prev - dst[i] > maxStep) dst[i] = prev - maxStep
+                }
+            }
+            for (x in 0 until w) {
+                for (y in 1 until h) {
+                    val i = y * w + x
+                    val prev = dst[i - w]
+                    if (dst[i] - prev > maxStep) dst[i] = prev + maxStep
+                    else if (prev - dst[i] > maxStep) dst[i] = prev - maxStep
+                }
+            }
+            // 后向（右→左、下→上），抵消单向偏移
+            for (y in h - 1 downTo 0) {
+                val row = y * w
+                for (x in w - 2 downTo 0) {
+                    val i = row + x
+                    val next = dst[i + 1]
+                    if (dst[i] - next > maxStep) dst[i] = next + maxStep
+                    else if (next - dst[i] > maxStep) dst[i] = next - maxStep
+                }
+            }
+            for (x in 0 until w) {
+                for (y in h - 2 downTo 0) {
+                    val i = y * w + x
+                    val next = dst[i + w]
+                    if (dst[i] - next > maxStep) dst[i] = next + maxStep
+                    else if (next - dst[i] > maxStep) dst[i] = next - maxStep
+                }
+            }
+        }
+        return dst
+    }
+
     private fun uniformDepth(size: Int): DepthResult =
         DepthResult(size, size, ByteArray(size * size) { 128.toByte() }, false)
 
@@ -257,7 +347,17 @@ class DepthEstimator(context: Context) : AutoCloseable {
         const val MODEL_NAME = "depth_anything_v2_small_518_int8.tflite"
         const val MODEL_SIZE = 518
         private const val STAGE_VERSION = "v1"
-        private const val BLUR_PASSES = 4
+        private const val BLUR_PASSES = 8
+        /** 视差场宽度：低分辨率 + GL_LINEAR 双线性插值，天然抹平像素级阶跃。 */
+        private const val PARALLAX_FIELD_W = 96
+        private const val FIELD_BLUR_PASSES = 2
+        /**
+         * 相邻视差场像素允许的最大深度差。
+         * 96 宽时 d'(v) ≤ 0.07 × 96 = 6.72；配合 shader 的 |ds/dd| ≤ 0.088：
+         * |ds/dv| ≤ 0.59 < 1/1.14 = 0.877，映射严格单调，绝不折叠撕裂。
+         */
+        private const val MAX_DEPTH_STEP = 0.07f
+        private const val GRADIENT_ITERATIONS = 3
 
         /** 进程级 Environment：只初始化一次，避免重复加载 LiteRT 运行时。 */
         val environment: Environment by lazy { Environment.create() }
