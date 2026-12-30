@@ -136,12 +136,6 @@ object ImagePreprocessor {
     /** 供预览页读取系统屏幕宽高比。 */
     fun screenAspectRatio(context: Context): Float {
         val dm = context.resources.displayMetrics
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = context.resources.configuration.windowBounds
-            if (bounds.width() > 0 && bounds.height() > 0) {
-                return bounds.width().toFloat() / bounds.height().toFloat()
-            }
-        }
-        return dm.widthPixels.toFloat() / dm.heightPixels.toFloat().coerceAtLeast(1)
+        return dm.widthPixels.toFloat() / dm.heightPixels.toFloat().coerceAtLeast(1f)
     }
 }

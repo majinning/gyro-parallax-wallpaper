@@ -162,7 +162,7 @@ class ParallaxScene {
     companion object {
         private const val OVERSCAN = 1.12f   // 预留 12% 边缘，配合 shader 中的 clamp 防溢出
 
-        private const val VERTEX_SHADER = """
+        private val VERTEX_SHADER = """
             attribute vec2 aPos;
             varying vec2 vUv;
             void main() {
@@ -172,7 +172,7 @@ class ParallaxScene {
             }
         """.trimIndent()
 
-        private const val FRAGMENT_SHADER = """
+        private val FRAGMENT_SHADER = """
             precision mediump float;
             uniform sampler2D uImage;
             uniform sampler2D uDepth;

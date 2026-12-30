@@ -5,7 +5,6 @@ import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.provider.Settings
 import android.util.Log
 import android.widget.Button
 import android.widget.SeekBar
@@ -173,7 +172,7 @@ class MainActivity : ComponentActivity() {
             startActivity(intent)
         } catch (e: Exception) {
             try {
-                startActivity(Intent(Settings.ACTION_LIVE_WALLPAPER_SETTINGS))
+                startActivity(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_SETTINGS))
             } catch (e2: Exception) {
                 Toast.makeText(this, "请到「设置 → 壁纸 → 动态壁纸」手动选择本应用", Toast.LENGTH_LONG).show()
             }

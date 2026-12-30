@@ -63,7 +63,7 @@ class DepthWallpaperService : WallpaperService() {
 
         override fun onCreate(holder: SurfaceHolder) {
             super.onCreate(holder)
-            isTouchEventsEnabled = true
+            setTouchEventsEnabled(true)
             renderHandler.post { loadContent() }
         }
 
@@ -153,7 +153,7 @@ class DepthWallpaperService : WallpaperService() {
         private fun loadContentInto(renderer: ParallaxEglRenderer) {
             val bmp: Bitmap = ImagePreprocessor.loadSource(this@DepthWallpaperService) ?: return
             val depthBytes = ImagePreprocessor.loadDepth(this@DepthWallpaperService)
-                ?: ByteArray(64 * 64) { 128 }
+                ?: ByteArray(64 * 64) { 128.toByte() }
             val side = sqrt(depthBytes.size.toDouble()).toInt().coerceAtLeast(1)
             renderer.setImage(bmp, depthBytes, side, side)
         }

@@ -22,7 +22,7 @@ import kotlin.math.sqrt
  */
 class TiltSensor(context: Context, private val listener: Listener) : SensorEventListener {
 
-    interface Listener {
+    fun interface Listener {
         fun onTilt(x: Float, y: Float)
     }
 

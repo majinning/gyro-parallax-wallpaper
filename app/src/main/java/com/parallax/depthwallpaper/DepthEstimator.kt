@@ -152,7 +152,7 @@ class DepthEstimator(context: Context) : AutoCloseable {
     }
 
     private fun uniformDepth(size: Int): DepthResult =
-        DepthResult(size, size, ByteArray(size * size) { 128 }, false)
+        DepthResult(size, size, ByteArray(size * size) { 128.toByte() }, false)
 
     override fun close() {
         try {
