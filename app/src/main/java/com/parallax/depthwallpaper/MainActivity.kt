@@ -172,7 +172,7 @@ class MainActivity : ComponentActivity() {
             startActivity(intent)
         } catch (e: Exception) {
             try {
-                startActivity(Intent(WallpaperManager.ACTION_LIVE_WALLPAPER_SETTINGS))
+                startActivity(Intent("android.settings.LIVE_WALLPAPER_SETTINGS"))
             } catch (e2: Exception) {
                 Toast.makeText(this, "请到「设置 → 壁纸 → 动态壁纸」手动选择本应用", Toast.LENGTH_LONG).show()
             }
