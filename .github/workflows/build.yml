@@ -17,6 +17,18 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      # 27 MB 模型不入库，CI 构建时拉取并校验 SHA-256 后打进 APK
+      - name: Fetch Depth-Anything V2 Small TFLite model
+        run: |
+          set -e
+          MODEL=app/src/main/assets/depth_anything_v2_small_518_int8.tflite
+          mkdir -p app/src/main/assets
+          curl -fSL --retry 3 --max-time 300 -o "$MODEL" \
+            "https://huggingface.co/Kardiac-PulsR/PulsR-Depth/resolve/main/depth_anything_v2_small_518_int8.tflite" || \
+            curl -fSL --retry 3 --max-time 300 -o "$MODEL" \
+            "https://hf-mirror.com/Kardiac-PulsR/PulsR-Depth/resolve/main/depth_anything_v2_small_518_int8.tflite"
+          echo "82ef5863d3ba7bddde1d8d1245f18c49b33d6f6c23df92505104924cf6970ccd  $MODEL" | sha256sum -c -
+          ls -lh "$MODEL"
       - name: Build debug APK
         run: gradle :app:assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
