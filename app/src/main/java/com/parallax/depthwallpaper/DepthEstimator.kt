@@ -349,7 +349,7 @@ class DepthEstimator(context: Context) : AutoCloseable {
         private const val STAGE_VERSION = "v1"
         private const val BLUR_PASSES = 8
         /** 视差场宽度：低分辨率 + GL_LINEAR 双线性插值，天然抹平像素级阶跃。 */
-        private const val PARALLAX_FIELD_W = 96
+        const val PARALLAX_FIELD_W = 96
         private const val FIELD_BLUR_PASSES = 2
         /**
          * 相邻视差场像素允许的最大深度差。

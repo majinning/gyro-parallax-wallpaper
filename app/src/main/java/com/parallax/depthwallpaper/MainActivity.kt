@@ -3,6 +3,7 @@ package com.parallax.depthwallpaper
 import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
@@ -112,13 +113,39 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    /** 恢复已保存的壁纸图与深度图，避免重启后重新推理。 */
+    /** 恢复已保存的壁纸图与深度图；旧格式深度图自动按新流水线重建。 */
     private fun restoreSavedContent() {
         val bitmap = ImagePreprocessor.loadSource(this)
         val depth = ImagePreprocessor.loadDepth(this)
         if (bitmap != null && depth != null) {
-            preview.setImage(bitmap, depth.data, depth.width, depth.height)
-            tvStatus.text = getString(R.string.status_ready)
+            if (depth.width == DepthEstimator.PARALLAX_FIELD_W) {
+                preview.setImage(bitmap, depth.data, depth.width, depth.height)
+                tvStatus.text = getString(R.string.status_ready)
+            } else {
+                // 旧版本保存的是高分辨率深度图，直接用于新着色器仍可能边缘撕裂，
+                // 这里沿用已保存的原图自动重建为「低分辨率梯度受限视差场」
+                rebuildDepth(bitmap)
+            }
+        }
+    }
+
+    /** 旧深度图迁移：用当前流水线重新推理并覆盖落盘，无需用户重新选图。 */
+    private fun rebuildDepth(bmp: Bitmap) {
+        lifecycleScope.launch {
+            tvStatus.text = getString(R.string.status_processing)
+            try {
+                val depth = withContext(Dispatchers.Default) {
+                    val d = estimator.estimate(bmp)
+                    ImagePreprocessor.saveDepth(this@MainActivity, d.data, d.width, d.height)
+                    d
+                }
+                preview.setImage(bmp, depth.data, depth.width, depth.height)
+                tvStatus.text = "视差场已升级为平滑格式，可设为动态壁纸"
+                Log.i(TAG, "migrated depth field to ${depth.width}x${depth.height}")
+            } catch (e: Exception) {
+                Log.e(TAG, "rebuildDepth failed", e)
+                tvStatus.text = "旧深度重建失败，请重新选图"
+            }
         }
     }
 
