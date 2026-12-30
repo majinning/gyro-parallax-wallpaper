@@ -227,20 +227,17 @@ public class GyroWallpaperService extends WallpaperService {
         }
 
         @Override
-        public boolean onTouchEvent(MotionEvent event) {
+        public void onTouchEvent(MotionEvent event) {
             int action = event.getActionMasked();
             if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_MOVE) {
                 if (viewW > 0 && viewH > 0) {
                     touchX = clamp(event.getX() / (float) viewW, 0f, 1f);
                     touchY = clamp(event.getY() / (float) viewH, 0f, 1f);
                     touching = true;
-                    return true;
                 }
             } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                 touching = false;
-                return true;
             }
-            return false;
         }
 
         // ------------------------------------------------------------------ 素材
