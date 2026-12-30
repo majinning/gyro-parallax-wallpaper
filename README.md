@@ -69,7 +69,7 @@ mean `[0.485, 0.456, 0.406]` / std `[0.229, 0.224, 0.225]` 归一化并转置通
 - **Android Studio**：用 Android Studio 打开本目录，JDK 17，Sync Gradle 后运行 `:app`；
   或命令行 `gradle :app:assembleDebug`（Gradle 8.9 + AGP 8.7.3 + Kotlin 2.4.21；
   LiteRT 2.4.1 的 Kotlin 元数据为 2.4.0，编译器需 2.4.x 才能读取）。
-- **GitHub Actions**：`.github/workflows/build.yml` 会在 push 后自动产出 `depth-parallax-apk` artifact。
+- **GitHub Actions**：`.github/workflows/build.yml` 会在 push 后自动下载上述模型（校验 SHA-256）并打进 APK，产出 `depth-parallax-apk` artifact；因此 CI 出的 APK 开箱即带真实 AI 深度。
 
 ## 四、使用流程
 
