@@ -18,11 +18,11 @@ import kotlin.math.roundToInt
  * 1. 按 inSampleSize 降采样，避免 4000×3000 原图直接解码造成 OOM（中低端机关键）；
  * 2. 按 EXIF 方向纠正旋转；
  * 3. 按目标宽高比居中裁切（默认 9:16 竖屏壁纸）；
- * 4. 限制最大边 1600，保存为 JPEG 供壁纸服务读取。
+ * 4. 限制最大边 1280（降低 GPU 纹理带宽，保证中低端机流畅），保存为 JPEG 供壁纸服务读取。
  */
 object ImagePreprocessor {
     private const val TAG = "ImagePreprocessor"
-    private const val MAX_SIDE = 1600
+    private const val MAX_SIDE = 1280
     private const val SOURCE_NAME = "wallpaper_source.jpg"
     private const val DEPTH_NAME = "depth_map.bin"
 

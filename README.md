@@ -87,8 +87,12 @@ mean `[0.485, 0.456, 0.406]` / std `[0.229, 0.224, 0.225]` 归一化并转置通
   再经「彩色亮度引导的联合双边滤波 + 4 次可分离高斯模糊」，把深度阶跃软化成连续过渡带，
   从根源消除逐像素位移在物体轮廓处产生的拉丝/毛边。
   上传深度纹理时设置 `GL_UNPACK_ALIGNMENT = 1`（深度图宽度不一定是 4 的倍数，否则会行错位）。
-- **省电**：`onVisibilityChanged(false)` 时停传感器、移除渲染回调、释放 EGL 上下文与纹理；
-  不可见时零 GPU 与传感器开销。
+- **流畅与省电**：`TiltSensor` 回调路径复用全部缓冲区（零对象分配、无 GC 抖动），
+  按事件真实间隔计算 SLERP 系数（时间常数 45ms，采样率波动时手感一致），输出变化小于阈值不回调；
+  预览页 `RENDERMODE_WHEN_DIRTY` 与壁纸 Engine 的事件驱动渲染都只在姿态/参数变化时提交帧，
+  静止时零 GPU 负载，避免持续 60fps 与桌面合成器争抢导致转动掉帧；
+  `onVisibilityChanged(false)` 时停传感器并释放 EGL 上下文与纹理，不可见时零 GPU 与传感器开销。
+  壁纸图最大边限制 1280，降低纹理带宽，兼顾中低端机。
 - **权限**：`READ_MEDIA_IMAGES`（maxSdk 34）与 `READ_EXTERNAL_STORAGE`（maxSdk 32）为兼容声明，
   Photo Picker 路径下不弹权限；`TYPE_ROTATION_VECTOR` 属普通传感器，Android 无需运行时权限，
   清单用 `<uses-feature required="false">` 声明陀螺仪/加速度计依赖，无陀螺仪时自动降级。

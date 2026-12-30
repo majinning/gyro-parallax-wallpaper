@@ -7,18 +7,23 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.util.Log
 import kotlin.math.acos
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * 基于 ROTATION_VECTOR 四元数的倾斜检测：
- * - 四元数球面线性插值（SLERP）低通平滑，避免抖动，且不受欧拉角万向锁影响；
+ * 基于 ROTATION_VECTOR 四元数的倾斜检测（零分配、按时间常数自适应平滑）：
+ * - 所有中间缓冲区复用，传感器回调路径不创建临时对象，避免 GC 造成转动卡顿；
+ * - SLERP 平滑系数按事件真实间隔 dt 计算（alpha = 1 - exp(-dt / TAU)），
+ *   采样率波动或降频时手感一致，TAU = 45ms 兼顾顺滑与跟手；
  * - 首次读数自动校准为零点，重置按钮可重新校准；
- * - 幅度限制在 ±MAX_TILT_DEG，输出归一化到 [-1, 1]，与 GLSL 位移系数配合防溢出。
+ * - 幅度限制在 ±MAX_TILT_DEG，输出归一化到 [-1, 1]，与 GLSL 位移系数配合防溢出；
+ * - 输出变化小于阈值时不回调，避免静止时触发无谓渲染。
  */
 class TiltSensor(context: Context, private val listener: Listener) : SensorEventListener {
 
@@ -30,11 +35,17 @@ class TiltSensor(context: Context, private val listener: Listener) : SensorEvent
     private var sensor: Sensor? = null
     private var running = false
 
-    // 平滑后的四元数 [w, x, y, z]
-    private var smoothQuat: FloatArray? = null
+    // 复用缓冲区：回调路径零对象分配
+    private val q = FloatArray(4)
+    private val slerpOut = FloatArray(4)
+    private val smoothQuat = FloatArray(4)
+    private val rotationMatrix = FloatArray(9)
+    private var hasQuat = false
+    private var lastEventNs = 0L
+    private var lastX = Float.NaN
+    private var lastY = Float.NaN
     private var zeroRoll = Float.NaN
     private var zeroPitch = Float.NaN
-    private val rotationMatrix = FloatArray(9)
 
     fun start(): Boolean {
         if (running) return true
@@ -46,9 +57,7 @@ class TiltSensor(context: Context, private val listener: Listener) : SensorEvent
             Log.w(TAG, "设备无可用姿态传感器")
             return false
         }
-        smoothQuat = null
-        zeroRoll = Float.NaN
-        zeroPitch = Float.NaN
+        resetState()
         running = sensorManager.registerListener(this, s, SensorManager.SENSOR_DELAY_GAME)
         return running
     }
@@ -61,24 +70,32 @@ class TiltSensor(context: Context, private val listener: Listener) : SensorEvent
     }
 
     /** 重置按钮：以当前握持姿态作为新的零点。 */
-    fun reset() {
+    fun reset() = resetState()
+
+    private fun resetState() {
+        hasQuat = false
+        lastEventNs = 0L
+        lastX = Float.NaN
+        lastY = Float.NaN
         zeroRoll = Float.NaN
         zeroPitch = Float.NaN
-        smoothQuat = null
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        val q = FloatArray(4)
+        val v = event.values
         if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR ||
             event.sensor.type == Sensor.TYPE_GAME_ROTATION_VECTOR
         ) {
-            // 由旋转向量得到单位四元数 [w, x, y, z]
-            SensorManager.getQuaternionFromVector(q, event.values)
+            // 由旋转向量得到单位四元数 [w, x, y, z]，写入复用缓冲 q
+            SensorManager.getQuaternionFromVector(q, v)
         } else {
             // 降级：加速度计/重力向量 → 近似四元数（无磁力计，仅用于倾斜角度）
-            val (x, y, z) = normalize3(event.values[0], event.values[1], event.values[2])
-            val pitch = atan2(-x, sqrt(y * y + z * z)) * 0.5f
-            val roll = atan2(y, z) * 0.5f
+            val len = sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+            val ax = if (len > 1e-6f) v[0] / len else 0f
+            val ay = if (len > 1e-6f) v[1] / len else 0f
+            val az = if (len > 1e-6f) v[2] / len else 1f
+            val pitch = atan2(-ax, sqrt(ay * ay + az * az)) * 0.5f
+            val roll = atan2(ay, az) * 0.5f
             q[0] = cos(pitch) * cos(roll)
             q[1] = sin(pitch) * cos(roll)
             q[2] = cos(pitch) * sin(roll)
@@ -86,8 +103,22 @@ class TiltSensor(context: Context, private val listener: Listener) : SensorEvent
         }
         normalizeQuat(q)
 
-        val prev = smoothQuat
-        smoothQuat = if (prev == null) q.copyOf() else slerp(prev, q, SMOOTH_ALPHA)
+        // 按真实时间间隔计算平滑系数：采样越快单步越小，整体时间常数恒定
+        val dtSec = if (lastEventNs == 0L) {
+            1f
+        } else {
+            max(0.001f, min(0.2f, (event.timestamp - lastEventNs) / 1e9f))
+        }
+        lastEventNs = event.timestamp
+        val alpha = if (!hasQuat) 1f else clamp(1f - exp(-dtSec / TAU_SEC), 0.08f, 0.85f)
+
+        if (!hasQuat) {
+            System.arraycopy(q, 0, smoothQuat, 0, 4)
+            hasQuat = true
+        } else {
+            slerpInto(smoothQuat, q, alpha, slerpOut)
+            System.arraycopy(slerpOut, 0, smoothQuat, 0, 4)
+        }
 
         // 由平滑四元数构造旋转矩阵，第三行即世界 Z 轴在设备坐标系中的投影
         SensorManager.getRotationMatrixFromVector(rotationMatrix, smoothQuat)
@@ -98,12 +129,16 @@ class TiltSensor(context: Context, private val listener: Listener) : SensorEvent
             zeroRoll = roll
             zeroPitch = pitch
         }
-        // 角度差做环绕归一化到 [-π, π]
         val dRoll = wrapAngle(roll - zeroRoll)
         val dPitch = wrapAngle(pitch - zeroPitch)
         val maxRad = Math.toRadians(MAX_TILT_DEG.toDouble()).toFloat()
         val nx = clamp(dRoll / maxRad, -1f, 1f)
         val ny = clamp(dPitch / maxRad, -1f, 1f)
+
+        // 静止时抑制微小抖动，避免无意义重绘
+        if (!lastX.isNaN() && abs(nx - lastX) < OUTPUT_EPS && abs(ny - lastY) < OUTPUT_EPS) return
+        lastX = nx
+        lastY = ny
         listener.onTilt(nx, ny)
     }
 
@@ -111,8 +146,10 @@ class TiltSensor(context: Context, private val listener: Listener) : SensorEvent
 
     companion object {
         private const val TAG = "TiltSensor"
-        private const val SMOOTH_ALPHA = 0.18f
+        /** 平滑时间常数（秒）：越小越跟手，越大越稳；45ms 兼顾顺滑与响应。 */
+        private const val TAU_SEC = 0.045f
         private const val MAX_TILT_DEG = 22f
+        private const val OUTPUT_EPS = 0.0012f
 
         private fun clamp(v: Float, lo: Float, hi: Float): Float = max(lo, min(hi, v))
 
@@ -121,11 +158,6 @@ class TiltSensor(context: Context, private val listener: Listener) : SensorEvent
             while (r > Math.PI) r -= (2 * Math.PI).toFloat()
             while (r < -Math.PI) r += (2 * Math.PI).toFloat()
             return r
-        }
-
-        private fun normalize3(x: Float, y: Float, z: Float): Triple<Float, Float, Float> {
-            val len = sqrt(x * x + y * y + z * z)
-            return if (len < 1e-6f) Triple(0f, 0f, 1f) else Triple(x / len, y / len, z / len)
         }
 
         private fun normalizeQuat(q: FloatArray) {
@@ -137,16 +169,14 @@ class TiltSensor(context: Context, private val listener: Listener) : SensorEvent
             }
         }
 
-        /** 四元数球面线性插值（取最短弧）。 */
-        private fun slerp(a: FloatArray, b: FloatArray, t: Float): FloatArray {
+        /** 四元数球面线性插值（取最短弧），结果写入 out，不分配对象。 */
+        private fun slerpInto(a: FloatArray, b: FloatArray, t: Float, out: FloatArray) {
             var bw = b[0]; var bx = b[1]; var by = b[2]; var bz = b[3]
             var dot = a[0] * bw + a[1] * bx + a[2] * by + a[3] * bz
             if (dot < 0f) {
                 dot = -dot; bw = -bw; bx = -bx; by = -by; bz = -bz
             }
-            val out = FloatArray(4)
             if (dot > 0.9995f) {
-                // 夹角极小时用线性插值，避免除以接近 0 的 sin(theta)
                 out[0] = a[0] + (bw - a[0]) * t
                 out[1] = a[1] + (bx - a[1]) * t
                 out[2] = a[2] + (by - a[2]) * t
@@ -162,7 +192,6 @@ class TiltSensor(context: Context, private val listener: Listener) : SensorEvent
                 out[3] = a[3] * s0 + bz * s1
             }
             normalizeQuat(out)
-            return out
         }
     }
 }

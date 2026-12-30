@@ -12,8 +12,9 @@ import android.view.SurfaceHolder
  * 标准 Android 动态壁纸服务。
  *
  * Engine 内部持有独立的渲染 HandlerThread + EGL 上下文：
- * - onVisibilityChanged(true)：启动传感器与 60fps 渲染循环；
- * - onVisibilityChanged(false)：停止传感器、移除渲染回调、释放 EGL，彻底省电。
+ * - 事件驱动渲染：传感器/触摸产生新姿态时才合并提交一帧，静止时零 GPU 负载，
+ *   避免持续 60fps 与系统桌面合成器争抢资源导致转动掉帧；
+ * - onVisibilityChanged(false)：停止传感器、释放 EGL，彻底省电。
  */
 class DepthWallpaperService : WallpaperService() {
 
@@ -29,6 +30,7 @@ class DepthWallpaperService : WallpaperService() {
                 override fun onTilt(x: Float, y: Float) {
                     tiltX = x
                     tiltY = y
+                    requestDraw()
                 }
             })
         }
@@ -36,27 +38,25 @@ class DepthWallpaperService : WallpaperService() {
         @Volatile private var tiltX = 0f
         @Volatile private var tiltY = 0f
         @Volatile private var visible = false
-        @Volatile private var renderRunning = false
+        @Volatile private var running = false
+        @Volatile private var drawPending = false
 
         private var lastTouchX = 0f
         private var lastTouchY = 0f
 
-        private val renderTask = object : Runnable {
-            override fun run() {
-                if (!renderRunning || !visible) return
-                try {
-                    val ok = eglRenderer?.draw(tiltX, tiltY) ?: false
-                    if (!ok) {
-                        Log.w(TAG, "EGL draw failed, stop loop")
-                        stopLoop()
-                        return
-                    }
-                } catch (e: Exception) {
-                    Log.w(TAG, "render error", e)
+        /** 合并同一帧内的多次传感器事件，只提交一次绘制。 */
+        private val drawTask = Runnable {
+            drawPending = false
+            if (!running || !visible) return@Runnable
+            try {
+                val ok = eglRenderer?.draw(tiltX, tiltY) ?: false
+                if (!ok) {
+                    Log.w(TAG, "EGL draw failed, stop loop")
                     stopLoop()
-                    return
                 }
-                renderHandler.postDelayed(this, FRAME_INTERVAL_MS)
+            } catch (e: Exception) {
+                Log.w(TAG, "render error", e)
+                stopLoop()
             }
         }
 
@@ -69,7 +69,10 @@ class DepthWallpaperService : WallpaperService() {
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             super.onSurfaceChanged(holder, format, width, height)
             renderHandler.post {
-                if (visible) ensureRenderer(width, height)
+                if (visible) {
+                    ensureRenderer(width, height)
+                    requestDraw()
+                }
             }
         }
 
@@ -82,6 +85,7 @@ class DepthWallpaperService : WallpaperService() {
                     ensureRenderer(frame.width(), frame.height())
                     sensor.start()
                     startLoop()
+                    requestDraw()
                 } else {
                     stopLoop()
                     sensor.stop()
@@ -103,10 +107,12 @@ class DepthWallpaperService : WallpaperService() {
                     tiltY = (tiltY + (event.y - lastTouchY) * 0.004f).coerceIn(-1f, 1f)
                     lastTouchX = event.x
                     lastTouchY = event.y
+                    requestDraw()
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     tiltX = 0f
                     tiltY = 0f
+                    requestDraw()
                 }
             }
         }
@@ -147,6 +153,7 @@ class DepthWallpaperService : WallpaperService() {
         private fun loadContent() {
             val renderer = eglRenderer ?: return
             loadContentInto(renderer)
+            requestDraw()
         }
 
         private fun loadContentInto(renderer: ParallaxEglRenderer) {
@@ -157,20 +164,23 @@ class DepthWallpaperService : WallpaperService() {
         }
 
         private fun startLoop() {
-            if (renderRunning) return
-            renderRunning = true
-            renderHandler.removeCallbacks(renderTask)
-            renderHandler.post(renderTask)
+            running = true
         }
 
         private fun stopLoop() {
-            renderRunning = false
-            renderHandler.removeCallbacks(renderTask)
+            running = false
+            drawPending = false
+            renderHandler.removeCallbacks(drawTask)
+        }
+
+        private fun requestDraw() {
+            if (!running || !visible || drawPending) return
+            drawPending = true
+            renderHandler.post(drawTask)
         }
     }
 
     companion object {
         private const val TAG = "DepthWallpaperService"
-        private const val FRAME_INTERVAL_MS = 16L
     }
 }
