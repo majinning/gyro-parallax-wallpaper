@@ -1,0 +1,8 @@
+.gradle/
+build/
+app/build/
+local.properties
+.idea/
+*.iml
+# 模型体积较大，不随源码入库；请按 README.md 下载后放到 app/src/main/assets/
+app/src/main/assets/*.tflite

@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">景深视差壁纸</string>
+    <string name="wallpaper_label">景深视差壁纸（端侧深度估计）</string>
+    <string name="wallpaper_description">从一张照片本地估计深度，倾斜手机产生 2.5D 视差。</string>
+    <string name="pick_image">从相册选择图片</string>
+    <string name="strength_label">视差强度</string>
+    <string name="invert_depth">深度反转</string>
+    <string name="reset">重置</string>
+    <string name="set_wallpaper">设为动态壁纸</string>
+    <string name="status_idle">请选择一张图片，本地生成深度图</string>
+    <string name="status_processing">正在本地估计深度（不上传云端）…</string>
+    <string name="status_ready">深度图已生成，可预览并设为动态壁纸</string>
+    <string name="status_no_model">未找到深度模型：当前使用均匀深度预览。请按说明下载模型放入 assets/</string>
+</resources>

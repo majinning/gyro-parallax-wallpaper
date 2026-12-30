@@ -1,0 +1,54 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.parallax.depthwallpaper'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.parallax.depthwallpaper'
+        // LiteRT 2.4.1 要求 minSdk >= 24；OpenGL ES 2.0 与 ROTATION_VECTOR 亦广泛可用
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        jvmTarget = '17'
+    }
+
+    // .tflite 模型不参与 APK 压缩，避免运行时解压与额外内存峰值
+    androidResources {
+        noCompress += 'tflite'
+    }
+    lint {
+        abortOnError false
+    }
+}
+
+dependencies {
+    // LiteRT 2.4.1 CompiledModel（CPU 打包运行时，无需 GPU 依赖，中低端机最稳）
+    implementation 'com.google.ai.edge.litert:litert:2.4.1'
+
+    implementation 'androidx.core:core-ktx:1.15.0'
+    implementation 'androidx.activity:activity-ktx:1.10.1'
+    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.8.7'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1'
+}
